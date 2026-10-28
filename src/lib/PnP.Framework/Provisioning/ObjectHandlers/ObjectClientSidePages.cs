@@ -333,6 +333,29 @@ namespace PnP.Framework.Provisioning.ObjectHandlers
         private static readonly System.Collections.Concurrent.ConcurrentDictionary<(string siteUrl, string contentTypeIdFromTemplate), string> contentTypeIdOnSitePagesListCache = new();
         // ^===================================================================
 
+        // v============= HEU/LLM: Retry page reads that return no page. ==========
+        // written by LLM, 2026-10-12, 2026-10-21
+        private static PnPCore.IPage LoadClientSidePageWithRetriesForNullResults(Func<PnPCore.IPage> readPage)
+        {
+            const int maxAttempts = 5;
+            for (var attempt = 1; attempt <= maxAttempts; attempt++)
+            {
+                var page = readPage();
+                if (null != page)
+                {
+                    return page;
+                }
+
+                if (attempt < maxAttempts)
+                {
+                    System.Threading.Thread.Sleep(1000);
+                }
+            }
+
+            return null;
+        }
+        // ^===================================================================
+
         private void CreatePage(Web web, ProvisioningTemplate template, TokenParser parser, PnPMonitoredScope scope, BaseClientSidePage clientSidePage, string pagesLibrary, Func<string, Microsoft.SharePoint.Client.File> getFileThatHasAlreadyBeenRetrievedForPage, ref int currentPageIndex, List<string> preCreatedPages)
         {
             string pageName = DeterminePageName(parser, clientSidePage);
@@ -404,17 +427,26 @@ namespace PnP.Framework.Provisioning.ObjectHandlers
                         // Get the existing template page
                         if (clientSidePage is TranslatedClientSidePage)
                         {
-                            page = pnpContext.Web.LoadClientSidePage($"{pageName}");
+                            // v============= HEU/LLM: Retry page reads that return no page. ==========
+                            // written by LLM, 2026-10-12, 2026-10-21
+                            page = LoadClientSidePageWithRetriesForNullResults(() => pnpContext.Web.LoadClientSidePage($"{pageName}"));
+                            // ^===================================================================
                         }
                         else
                         {
-                            page = pnpContext.Web.LoadClientSidePage($"{getTemplateFolderName()}/{pageName}");
+                            // v============= HEU/LLM: Retry page reads that return no page. ==========
+                            // written by LLM, 2026-10-12, 2026-10-21
+                            page = LoadClientSidePageWithRetriesForNullResults(() => pnpContext.Web.LoadClientSidePage($"{getTemplateFolderName()}/{pageName}"));
+                            // ^===================================================================
                         }
                     }
                     else
                     {
                         // Get the existing page
-                        page = pnpContext.Web.LoadClientSidePage(pageName);
+                        // v============= HEU/LLM: Retry page reads that return no page. ==========
+                        // written by LLM, 2026-10-12, 2026-10-21
+                        page = LoadClientSidePageWithRetriesForNullResults(() => pnpContext.Web.LoadClientSidePage(pageName));
+                        // ^===================================================================
                     }
                     // 2025-01-15: need to set desired editor type because the loaded page information does not yet contain this information?
                     if (null != page)
@@ -495,6 +527,14 @@ namespace PnP.Framework.Provisioning.ObjectHandlers
                 // OR for broken pages: re-populate all missing basic fields as well
                 page = web.AddClientSidePage(clientSidePage.EditorType, pageName);
             }
+
+            // v============= HEU/LLM: Stop when the page is unavailable for provisioning. ==========
+            // written by LLM, 2026-10-12, 2026-10-21
+            if (null == page)
+            {
+                throw new InvalidOperationException($"The page '{pageName}' could not be read for provisioning.");
+            }
+            // ^===================================================================
 
             // Set page title
             string newTitle = parser.ParseString(clientSidePage.Title);
